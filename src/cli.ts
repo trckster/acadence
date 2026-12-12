@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile, rename, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -48,18 +50,108 @@ async function request(path: string, method = 'GET', body?: unknown, auth?: Conf
   }
   return result;
 }
-function browser(url: string) {
+function openBrowser(url: string): Promise<boolean> {
   const command = process.platform === 'darwin' ? 'open' : 'xdg-open';
-  const child = spawn(command, [url], { stdio: 'ignore', detached: true });
-  child.on('error', () => {});
-  child.unref();
+  return new Promise(resolve => {
+    const child = spawn(command, [url], { stdio: 'ignore', detached: true });
+    child.once('error', () => resolve(false));
+    child.once('spawn', () => { child.unref(); resolve(true); });
+  });
+}
+function browser(url: string) {
+  void openBrowser(url);
+}
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+async function withBrowserBridge<T>(home: string, run: (env: NodeJS.ProcessEnv) => Promise<T>): Promise<T> {
+  if (process.platform === 'darwin' || (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY && !process.env.BROWSER)) {
+    return run({});
+  }
+  const token = randomBytes(32).toString('hex');
+  const expected = Buffer.from(`Bearer ${token}`);
+  const server = createServer((req, res) => {
+    const actual = Buffer.from(req.headers.authorization ?? '');
+    if (req.method !== 'POST' || actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+      res.writeHead(403).end();
+      return;
+    }
+    let body = '';
+    let oversized = false;
+    req.setEncoding('utf8');
+    req.on('data', chunk => {
+      body += chunk;
+      if (body.length > 16_384) {
+        oversized = true;
+        res.writeHead(413).end();
+        req.destroy();
+      }
+    });
+    req.on('end', () => {
+      if (oversized) return;
+      let target: string;
+      try {
+        const parsed = new URL(JSON.parse(body).url);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('unsupported');
+        target = parsed.toString();
+      } catch {
+        res.writeHead(400).end();
+        return;
+      }
+      void openBrowser(target).then(ok => { if (!res.writableEnded) res.writeHead(ok ? 204 : 502).end(); });
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); });
+  });
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const bin = join(home, '.acadence-bin');
+    await mkdir(bin, { mode: 0o700 });
+    const helper = join(bin, 'open.mjs');
+    await writeFile(helper, `import http from 'node:http';
+const url = process.argv.slice(2).find(arg => /^https?:\\/\\//i.test(arg));
+if (!url) process.exit(1);
+const body = JSON.stringify({ url });
+const req = http.request({
+  host: '127.0.0.1', port: ${port}, method: 'POST', agent: false,
+  headers: { authorization: 'Bearer ${token}', 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), connection: 'close' },
+  timeout: 5000
+}, res => { res.resume(); res.on('end', () => process.exit(res.statusCode === 204 ? 0 : 1)); });
+req.on('timeout', () => { req.destroy(); process.exit(1); });
+req.on('error', () => process.exit(1));
+req.end(body);
+`, { mode: 0o600 });
+    const wrapper = `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(helper)} "$@"\n`;
+    const opener = join(bin, 'xdg-open');
+    const alias = join(bin, 'acadence-open');
+    await writeFile(opener, wrapper, { mode: 0o700 });
+    await writeFile(alias, wrapper, { mode: 0o700 });
+    return await run({
+      PATH: process.env.PATH ? `${bin}:${process.env.PATH}` : bin,
+      BROWSER: /[\s:]/.test(alias) ? 'acadence-open' : alias
+    });
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
 }
 async function interactive(command: string, args: string[], home: string) {
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(command, args, { env: { ...cleanEnvironment(home), DISPLAY: process.env.DISPLAY, WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, TERM: process.env.TERM }, cwd: home, stdio: 'inherit' });
+  await withBrowserBridge(home, bridgeEnv => new Promise<void>((resolve, reject) => {
+    const env: NodeJS.ProcessEnv = {
+      ...cleanEnvironment(home),
+      DISPLAY: process.env.DISPLAY,
+      WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY,
+      DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+      XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+      TERM: process.env.TERM,
+      ...bridgeEnv
+    };
+    const child = spawn(command, args, { env, cwd: home, stdio: 'inherit' });
     child.on('error', () => reject(new Error(`Install ${command} and make it available on PATH first`)));
     child.on('exit', code => code === 0 ? resolve() : reject(new Error(`${command} sign-in failed`)));
-  });
+  }));
 }
 async function credentials(provider: Provider, consume: (data: unknown) => Promise<void>) {
   const home = await mkdtemp(join(tmpdir(), 'acadence-login-'));

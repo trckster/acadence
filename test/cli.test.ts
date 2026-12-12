@@ -368,3 +368,106 @@ test('CLI request errors show destination, status and cause, including usage ref
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test('connect routes provider browser opens through the user desktop environment while keeping provider login isolated', { skip: process.platform === 'darwin' }, async () => {
+  const home = await mkdtemp(join(tmpdir(), 'acadence-browser-test-'));
+  const store = new Store(':memory:');
+  const vault = new Vault(Buffer.alloc(32, 4).toString('base64'));
+  const engine = new Engine(store, vault, { execute: async () => ({ windows: [] }) });
+  const app = await createApi(store, vault, engine, 'test_bot');
+  try {
+    const url = await app.listen({ host: '127.0.0.1', port: 0 });
+    const token = secret();
+    store.run("INSERT INTO users(id,telegram_id,timezone) VALUES('owner','1','UTC')");
+    store.run('INSERT INTO tokens(hash,user_id,created,expires) VALUES(?,?,?,?)', hash(token), 'owner', Date.now(), Date.now() + 60_000);
+    const configDir = join(home, '.config', 'acadence');
+    await mkdir(configDir, { recursive: true });
+    await writeFile(join(configDir, 'client.json'), JSON.stringify({ url, token }));
+    const bin = join(home, 'bin');
+    const opensFile = join(home, 'opens.jsonl');
+    const childEnvFile = join(home, 'child-env.json');
+    await mkdir(bin);
+    await writeFile(join(bin, 'xdg-open'), `#!${process.execPath}
+const fs = require('node:fs');
+fs.appendFileSync(${JSON.stringify(opensFile)}, JSON.stringify({
+  url: process.argv[2],
+  HOME: process.env.HOME,
+  XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+  XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+  XDG_CURRENT_DESKTOP: process.env.XDG_CURRENT_DESKTOP,
+  HYPRLAND_INSTANCE_SIGNATURE: process.env.HYPRLAND_INSTANCE_SIGNATURE
+}) + '\\n');
+`, { mode: 0o700 });
+    await writeFile(join(bin, 'codex'), `#!${process.execPath}
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+if (process.argv[2] !== 'login') process.exit(1);
+fs.writeFileSync(${JSON.stringify(childEnvFile)}, JSON.stringify({
+  HOME: process.env.HOME,
+  CODEX_HOME: process.env.CODEX_HOME,
+  BROWSER: process.env.BROWSER,
+  XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+  XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+  XDG_CURRENT_DESKTOP: process.env.XDG_CURRENT_DESKTOP,
+  HYPRLAND_INSTANCE_SIGNATURE: process.env.HYPRLAND_INSTANCE_SIGNATURE
+}));
+if (process.env.DISPLAY || process.env.WAYLAND_DISPLAY) {
+  const viaPath = spawnSync('xdg-open', ['https://auth.example.com/via-path']);
+  if (viaPath.status !== 0) process.exit(2);
+  const viaBrowser = spawnSync(process.env.BROWSER, ['https://auth.example.com/via-browser']);
+  if (viaBrowser.status !== 0) process.exit(3);
+  const blocked = spawnSync('xdg-open', ['file:///etc/passwd']);
+  if (blocked.status === 0) process.exit(4);
+}
+fs.writeFileSync(process.env.CODEX_HOME + '/auth.json', JSON.stringify({auth_mode:'chatgpt', tokens:{access_token:'test-access',refresh_token:'test-refresh',id_token:'header.' + Buffer.from(JSON.stringify({email:'browser@example.com','https://api.openai.com/auth':{chatgpt_plan_type:'plus'}})).toString('base64url') + '.signature'}}));
+`, { mode: 0o700 });
+    const desktopEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      PATH: `${bin}:${process.env.PATH}`,
+      DISPLAY: ':0',
+      XDG_CONFIG_HOME: join(home, '.config'),
+      XDG_DATA_HOME: join(home, '.local', 'share'),
+      XDG_CURRENT_DESKTOP: 'Hyprland',
+      HYPRLAND_INSTANCE_SIGNATURE: 'test-sig'
+    };
+    delete desktopEnv.BROWSER;
+    assert.match(await runCli(['connect', 'codex'], desktopEnv), /Connected codex \/ personal \/ browser@example\.com/);
+    const childEnv = JSON.parse(await readFile(childEnvFile, 'utf8'));
+    assert.notEqual(childEnv.HOME, home);
+    assert.equal(childEnv.CODEX_HOME, join(childEnv.HOME, '.codex'));
+    assert.equal(childEnv.XDG_CONFIG_HOME, undefined);
+    assert.equal(childEnv.XDG_DATA_HOME, undefined);
+    assert.equal(childEnv.XDG_CURRENT_DESKTOP, undefined);
+    assert.equal(childEnv.HYPRLAND_INSTANCE_SIGNATURE, undefined);
+    assert.match(childEnv.BROWSER, /acadence-open$/);
+    let opens: Array<Record<string, string>> = [];
+    for (let attempt = 0; attempt < 40; attempt++) {
+      try {
+        opens = (await readFile(opensFile, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+        if (opens.length === 2) break;
+      } catch {}
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.deepEqual(opens.map(entry => entry.url).sort(), ['https://auth.example.com/via-browser', 'https://auth.example.com/via-path']);
+    for (const entry of opens) {
+      assert.equal(entry.HOME, home);
+      assert.equal(entry.XDG_CONFIG_HOME, join(home, '.config'));
+      assert.equal(entry.XDG_DATA_HOME, join(home, '.local', 'share'));
+      assert.equal(entry.XDG_CURRENT_DESKTOP, 'Hyprland');
+      assert.equal(entry.HYPRLAND_INSTANCE_SIGNATURE, 'test-sig');
+    }
+    store.run('DELETE FROM accounts');
+    const headlessEnv: NodeJS.ProcessEnv = { ...desktopEnv };
+    delete headlessEnv.DISPLAY;
+    delete headlessEnv.WAYLAND_DISPLAY;
+    delete headlessEnv.BROWSER;
+    assert.match(await runCli(['connect', 'codex'], headlessEnv), /Connected codex \/ personal \/ browser@example\.com/);
+    const headlessChildEnv = JSON.parse(await readFile(childEnvFile, 'utf8'));
+    assert.equal(headlessChildEnv.BROWSER, undefined);
+  } finally {
+    await app.close();
+    store.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});

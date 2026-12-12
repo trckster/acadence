@@ -14,7 +14,7 @@ RUN npm run build && npm prune --omit=dev
 FROM base
 ARG CODEX_VERSION=0.177.3
 ARG CLAUDE_VERSION=2.1.346
-RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap ca-certificates git tini && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap ca-certificates tini && rm -rf /var/lib/apt/lists/*
 RUN npm install -g --allow-scripts=@anthropic-ai/claude-code @openai/codex@${CODEX_VERSION} @anthropic-ai/claude-code@${CLAUDE_VERSION} \
     && npm cache clean --force \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \

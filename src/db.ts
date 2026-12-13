@@ -91,6 +91,12 @@ export class Store {
         });
       } finally { this.db.exec('PRAGMA foreign_keys=ON'); }
     }
+    if (!this.all<{ name: string }>('PRAGMA table_info(accounts)').some(column => column.name === 'notification_override')) {
+      this.db.exec('ALTER TABLE accounts ADD COLUMN notification_override INTEGER CHECK(notification_override IN (0,1))');
+    }
+    this.db.exec(`CREATE TEMP VIEW account_notifications AS
+      SELECT a.id, a.user_id, coalesce(a.notification_override,u.notifications_enabled) AS enabled
+      FROM accounts a JOIN users u ON u.id=a.user_id`);
   }
   run(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).run(...args); }
   get<T>(sql: string, ...args: SQLInputValue[]): T | undefined { return this.db.prepare(sql).get(...args) as T | undefined; }
@@ -103,7 +109,8 @@ export class Store {
   schedule(user: User): Schedule { return { anchors: JSON.parse(user.anchors), timezone: user.timezone }; }
   notify(userId: string, accountId: string | null, dedupe: string, body: string, now: number) {
     this.run(`INSERT OR IGNORE INTO notifications(user_id,account_id,dedupe,body,due)
-      SELECT id,?,?,?,? FROM users WHERE id=? AND (? IS NULL OR notifications_enabled=1)`, accountId, dedupe, body, now, userId, accountId);
+      SELECT id,?,?,?,? FROM users WHERE id=? AND (? IS NULL OR EXISTS (SELECT 1 FROM account_notifications WHERE id=? AND user_id=users.id AND enabled=1))`,
+      accountId, dedupe, body, now, userId, accountId, accountId);
   }
   close() { this.db.close(); }
 }

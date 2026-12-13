@@ -1,6 +1,6 @@
 {
   "name": "acadence",
-  "version": "0.9.2",
+  "version": "0.10.0",
   "description": "Multi-user Claude Code and Codex usage window scheduler",
   "type": "module",
   "bin": {

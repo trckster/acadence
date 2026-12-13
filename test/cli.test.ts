@@ -53,7 +53,7 @@ test('notification commands persist the shared preference through the authentica
   const app = await createApi(store, vault, engine, 'test_bot');
   try {
     const url = await app.listen({ host: '127.0.0.1', port: 0 });
-    const cli = (command: string) => runCli(['notifications', command], { ...process.env, HOME: home });
+    const cli = (...args: string[]) => runCli(['notifications', ...args], { ...process.env, HOME: home });
     for (const command of ['status', 'enable', 'disable']) await assert.rejects(cli(command), /Run acadence login first/);
     const token = secret();
     store.run("INSERT INTO users(id,telegram_id,timezone) VALUES('owner','1','UTC')");
@@ -67,6 +67,24 @@ test('notification commands persist the shared preference through the authentica
     assert.equal(await cli('disable'), 'Telegram notifications: disabled\n');
     assert.equal(await cli('enable'), 'Telegram notifications: enabled\n');
     assert.equal(await cli('status'), 'Telegram notifications: enabled\n');
+    for (const id of ['b', 'a']) {
+      store.run("INSERT INTO accounts(id,user_id,provider,category,credentials) VALUES(?,'owner','claude','personal',?)",
+        id, vault.seal({ claudeAiOauth: {}, email: `${id}@example.com` }, id));
+    }
+    const first = '1 / claude / personal / a@example.com';
+    const second = '2 / claude / personal / b@example.com';
+    await cli('disable');
+    assert.equal(await cli('enable', '2'), `${second} / enabled\n`);
+    assert.equal(await cli('status'), `${first} / disabled\n${second} / enabled\n`);
+    for (const invalid of ['0', '3', '1.5', '1x']) await assert.rejects(cli('enable', invalid), /Invalid account number/);
+    await cli('enable');
+    store.notify('owner', 'a', 'first', 'First', 0);
+    store.notify('owner', 'b', 'second', 'Second', 0);
+    await cli('disable', '1');
+    store.notify('owner', 'a', 'muted', 'Muted', 0);
+    assert.deepEqual(store.all<{ dedupe: string }>('SELECT dedupe FROM notifications').map(row => row.dedupe), ['second']);
+    await cli('enable');
+    assert.equal(await cli('status'), `${first} / enabled\n${second} / enabled\n`);
     store.run('DELETE FROM tokens');
     await assert.rejects(cli('disable'), /HTTP 401; Sign in with acadence login/);
   } finally { await app.close(); store.close(); await rm(home, { recursive: true, force: true }); }
@@ -200,10 +218,10 @@ test('see fetches owned accounts and labels saved usage only when refresh fails'
 
     engine.providers.execute = async () => { throw new ProviderError('quota_schema'); };
     const inactiveOutput = await cli();
-    const inactiveAccount = 'codex / personal / personal@example.com\n    inactive\n    subscription unavailable; run acadence reauth';
+    const inactiveAccount = '3 / codex / personal / personal@example.com\n    inactive\n    subscription unavailable; run acadence reauth';
     assert.ok(inactiveOutput.trim().split('\n\n').includes(inactiveAccount));
     assert.equal(await cli(), inactiveOutput);
-    assert.ok(inactiveOutput.trim().split('\n\n').includes('codex / personal / email unavailable\n    inactive\n    subscription unavailable; run acadence reauth'));
+    assert.ok(inactiveOutput.trim().split('\n\n').includes('2 / codex / personal / email unavailable\n    inactive\n    subscription unavailable; run acadence reauth'));
     assert.doesNotMatch(inactiveOutput, /monitoring paused|last known/);
     store.run("UPDATE accounts SET status='active', last_error=NULL WHERE id IN ('personal','new')");
     engine.providers.execute = execute;

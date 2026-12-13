@@ -66,6 +66,9 @@ test('disabling notifications clears only owned unsent alerts and preserves moni
     const otherId = await add(other);
     const userId = f.store.get<{ user_id: string }>('SELECT user_id FROM accounts WHERE id=?', id)!.user_id;
     const otherUserId = f.store.get<{ user_id: string }>('SELECT user_id FROM accounts WHERE id=?', otherId)!.user_id;
+    const endpoint = `/v1/accounts/${id}/notifications`;
+    assert.equal((await f.app.inject({ method: 'PUT', url: endpoint, headers: other, payload: { enabled: false } })).statusCode, 404);
+    assert.equal((await f.app.inject({ method: 'PUT', url: endpoint, headers, payload: { enabled: 'false' } })).statusCode, 400);
     f.store.notify(userId, id, 'sent', 'Already sent', 0);
     f.store.run("UPDATE notifications SET sent=1 WHERE dedupe='sent'");
     for (const dedupe of ['reset:queued', 'reminder:queued', 'paused:queued', 'error:queued']) f.store.notify(userId, id, dedupe, 'Queued', 0);
@@ -86,7 +89,7 @@ test('disabling notifications clears only owned unsent alerts and preserves moni
     assert.equal(f.store.get<{ sent: number }>("SELECT sent FROM notifications WHERE dedupe='sent'")!.sent, 1);
     assert.equal((await f.app.inject({ method: 'POST', url: '/v1/trigger', headers })).json().queued, 1);
     assert.equal(f.store.get<{ status: string }>('SELECT status FROM accounts WHERE id=?', id)!.status, 'active');
-    await f.app.inject({ method: 'PUT', url: '/v1/notifications', headers, payload: { enabled: true } });
+    await f.app.inject({ method: 'PUT', url: endpoint, headers, payload: { enabled: true } });
     f.store.notify(userId, id, 'new-alert', 'New alert', 0);
     await telegram.send();
     assert.equal(sent.filter(item => item.text === 'New alert').length, 1);

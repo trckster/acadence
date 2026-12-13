@@ -39,10 +39,14 @@ export function formatUsage(window: Window, now: number, timezone?: string): str
   return `${windowLabels[window.kind]}: ${window.used}% used; resets ${formatReset(window.resetsAt, now, timezone)}`;
 }
 
+export function accountHeading(row: AccountView, index: number): string {
+  return `${index + 1} / ${row.provider} / ${row.category} / ${row.email ?? 'email unavailable'}`;
+}
+
 export function formatAccounts(rows: AccountView[], now: number, timezone?: string): string {
   if (!rows.length) return 'No accounts connected';
-  return rows.map(row => {
-    const lines = [`${row.provider} / ${row.category} / ${row.email ?? 'email unavailable'}`];
+  return rows.map((row, index) => {
+    const lines = [accountHeading(row, index)];
     if (row.status === 'monitoring_paused') {
       return [...lines, '    inactive', '    subscription unavailable; run acadence reauth'].join('\n');
     }

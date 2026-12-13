@@ -12,7 +12,7 @@ test('notification preference migration defaults existing users to enabled and s
   try {
     const legacy = new Store(path);
     legacy.run("INSERT INTO users(id,telegram_id,timezone) VALUES('u','1','UTC')");
-    legacy.db.exec('ALTER TABLE users DROP COLUMN notifications_enabled');
+    legacy.db.exec('DROP VIEW account_notifications; ALTER TABLE accounts DROP COLUMN notification_override; ALTER TABLE users DROP COLUMN notifications_enabled');
     legacy.close();
     const migrated = new Store(path);
     try {

@@ -66,7 +66,17 @@ export async function createApi(store: Store, vault: Vault, engine: Engine, botU
     const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(request.body);
     store.transaction(() => {
       store.run('UPDATE users SET notifications_enabled=? WHERE id=?', Number(enabled), user.id);
+      store.run('UPDATE accounts SET notification_override=NULL WHERE user_id=?', user.id);
       if (!enabled) store.run('DELETE FROM notifications WHERE user_id=? AND account_id IS NOT NULL AND sent IS NULL', user.id);
+    });
+    return { enabled };
+  });
+  app.put<{ Params: { id: string } }>('/v1/accounts/:id/notifications', async request => {
+    const account = owned(authenticate(request.headers.authorization), request.params.id);
+    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(request.body);
+    store.transaction(() => {
+      store.run('UPDATE accounts SET notification_override=? WHERE id=?', Number(enabled), account.id);
+      if (!enabled) store.run('DELETE FROM notifications WHERE account_id=? AND sent IS NULL', account.id);
     });
     return { enabled };
   });

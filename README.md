@@ -34,11 +34,15 @@ Control automatic Telegram notifications from any signed-in CLI:
 
 ```bash
 acadence notifications status
+acadence notifications disable 1
+acadence notifications enable 2
 acadence notifications disable
 acadence notifications enable
 ```
 
-Notifications are enabled by default. This setting applies to your Acadence user across all sessions and connected accounts. Disabling discards queued automatic alerts and prevents new ones from being queued; enabling resumes alerts without replaying a backlog. Monitoring and schedules keep running, and Telegram sign-in confirmations and replies to bot commands still work.
+Use the current account number from `acadence see` or `acadence notifications status`. Both lists use the same order, for example `1 / codex / personal / user@example.com`. Numbers can change when accounts are added or removed. Preferences stay with each account across sessions.
+
+Without a number, `enable` and `disable` apply to every account, clear individual settings and set the default for future connections. To receive alerts for only one account, disable all first and then enable its number. Existing preferences carry over when the server upgrades to 0.10.0. Disabling discards queued automatic alerts and prevents new ones from being queued; enabling resumes alerts without replaying a backlog. Monitoring and schedules keep running, and Telegram sign-in confirmations and replies to bot commands still work.
 
 Update an installed copy to the latest stable release:
 

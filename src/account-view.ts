@@ -2,6 +2,7 @@ import type { Window } from './domain.js';
 import { formatError } from './errors.js';
 
 export type AccountView = {
+  notificationsEnabled?: boolean;
   id: string; provider: string; category: string; email?: string | null;
   status: string; lastError: string | null;
   limits: (Window & { sampledAt?: number })[];

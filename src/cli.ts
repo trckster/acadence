@@ -10,8 +10,8 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { anchorSchema, timezoneSchema, type Provider, type Schedule } from './domain.js';
 import { accountCategory, accountEmail, claudeAccountEmail, cleanEnvironment, parseCredentials, runProcess } from './providers.js';
-import { formatAccounts } from './format.js';
-import { refreshAccountViews } from './account-view.js';
+import { accountHeading, formatAccounts } from './format.js';
+import { type AccountView, refreshAccountViews } from './account-view.js';
 import { select } from './select.js';
 import { withSpinner } from './spinner.js';
 import { fetchWithContext, responseJson, requestTarget, RequestError, formatError } from './errors.js';
@@ -267,10 +267,29 @@ program.command('reauth').description('Choose an account to reauthenticate').act
   });
 });
 const notifications = program.command('notifications').description('Manage automatic Telegram notifications');
-const displayNotifications = (value: { enabled: boolean }) => console.log(`Telegram notifications: ${value.enabled ? 'enabled' : 'disabled'}`);
-notifications.command('status').description('Show whether notifications are enabled').action(async () => displayNotifications(await request('/v1/notifications')));
-notifications.command('enable').description('Enable automatic notifications').action(async () => displayNotifications(await request('/v1/notifications', 'PUT', { enabled: true })));
-notifications.command('disable').description('Disable automatic notifications and discard queued alerts').action(async () => displayNotifications(await request('/v1/notifications', 'PUT', { enabled: false })));
+function displayNotifications({ enabled }: { enabled: boolean }) {
+  console.log(`Telegram notifications: ${enabled ? 'enabled' : 'disabled'}`);
+}
+notifications.command('status').description('Show Telegram notifications for each account').action(async () => {
+  const rows: AccountView[] = await request('/v1/accounts');
+  if (!rows.length || rows.every(row => row.notificationsEnabled === undefined)) {
+    return displayNotifications(await request('/v1/notifications'));
+  }
+  rows.forEach((row, index) => console.log(`${accountHeading(row, index)} / ${row.notificationsEnabled ? 'enabled' : 'disabled'}`));
+});
+for (const command of ['enable', 'disable']) {
+  notifications.command(`${command} [number]`).description(`${command === 'enable' ? 'Enable' : 'Disable'} alerts for all accounts or one number from acadence see`).action(async (number?: string) => {
+    const enabled = command === 'enable';
+    if (number === undefined) return displayNotifications(await request('/v1/notifications', 'PUT', { enabled }));
+    const rows: AccountView[] = await request('/v1/accounts');
+    const index = Number(number) - 1;
+    const row = rows[index];
+    if (!/^[1-9]\d*$/.test(number) || !row) throw new Error('Invalid account number. Run acadence see to list accounts.');
+    if (row.notificationsEnabled === undefined) throw new Error('Update the Acadence server to manage notifications by account.');
+    await request(`/v1/accounts/${encodeURIComponent(row.id)}/notifications`, 'PUT', { enabled });
+    console.log(`${accountHeading(row, index)} / ${enabled ? 'enabled' : 'disabled'}`);
+  });
+}
 const schedule = program.command('schedule').description('Manage shared daily anchors');
 const display = (value: Schedule) => console.log(`${value.timezone}: ${value.anchors.join(', ') || 'no anchors'}`);
 schedule.command('show').action(async () => display(await request('/v1/schedule')));

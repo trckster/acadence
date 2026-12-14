@@ -1,5 +1,21 @@
 # Repository instructions
 
+## Branches and pull requests
+
+- For each fix or feature, create a branch and PR, run checks, resolve conflicts,
+  and merge once checks and required reviews pass. Report and monitor blockers
+  when possible.
+- Before merging, send only `$mreview <PR number>` to a fresh subagent without
+  inherited history each round. If unavailable, review and test locally.
+  Assess findings independently, explain dismissals, fix confirmed issues,
+  test, push, and repeat until no further fixes are warranted.
+- Keep GitHub branch auto-deletion enabled. After merge, remove the remote
+  branch, fetch with prune, and switch away before deleting the local branch
+  only if its tip is in the target. Preserve uncommitted work. Report blocked
+  deletions without forcing them.
+- For bulk cleanup, only delete branches merged into the default branch.
+  Preserve default, protected, and open PR branches.
+
 ## Client changes require a published release
 
 For every client-facing change, including small fixes, bump the release version

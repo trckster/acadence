@@ -6,9 +6,10 @@ import type { AccountView } from './account-view.js';
 import { refreshAccountViews } from './account-view.js';
 
 export function listAccounts(store: Store, vault: Vault, userId: string): AccountView[] {
-  return store.all<Account & { enabled: number }>(`SELECT a.*, n.enabled FROM accounts a
+  return store.all<Account & { enabled: number; effective_five: number; effective_week: number }>(`SELECT a.*, n.enabled, n.five_hour AS effective_five, n.weekly AS effective_week FROM accounts a
     JOIN account_notifications n ON n.id=a.id WHERE a.user_id=? ORDER BY provider,category,a.id`, userId).map(account => ({
     notificationsEnabled: Boolean(account.enabled),
+    fiveHour: Boolean(account.effective_five), weekly: Boolean(account.effective_week),
     id: account.id, provider: account.provider, category: account.category, status: account.status, lastError: account.last_error,
     email: accountEmail(vault.open<Credentials>(account.credentials, account.id)),
     nextSession: account.next_session, lastSuccess: account.last_success,

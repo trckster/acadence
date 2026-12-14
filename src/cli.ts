@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile, rename, rm } from 'node:fs/promises';
@@ -267,28 +267,41 @@ program.command('reauth').description('Choose an account to reauthenticate').act
   });
 });
 const notifications = program.command('notifications').description('Manage automatic Telegram notifications');
-function displayNotifications({ enabled }: { enabled: boolean }) {
-  console.log(`Telegram notifications: ${enabled ? 'enabled' : 'disabled'}`);
+const state = (enabled: boolean) => enabled ? 'enabled' : 'disabled';
+function alertStatus(enabled: boolean, fiveHour = enabled, weekly = enabled) {
+  return enabled === fiveHour && enabled === weekly ? state(enabled)
+    : `5h: ${state(fiveHour)}, weekly: ${state(weekly)}, account issues: ${state(enabled)}`;
+}
+function displayNotifications({ enabled, fiveHour, weekly }: { enabled: boolean; fiveHour?: boolean; weekly?: boolean }) {
+  console.log(`Telegram notifications: ${alertStatus(enabled, fiveHour, weekly)}`);
 }
 notifications.command('status').description('Show Telegram notifications for each account').action(async () => {
   const rows: AccountView[] = await request('/v1/accounts');
   if (!rows.length || rows.every(row => row.notificationsEnabled === undefined)) {
     return displayNotifications(await request('/v1/notifications'));
   }
-  rows.forEach((row, index) => console.log(`${accountHeading(row, index)} / ${row.notificationsEnabled ? 'enabled' : 'disabled'}`));
+  rows.forEach((row, index) => console.log(`${accountHeading(row, index)} / ${alertStatus(!!row.notificationsEnabled, row.fiveHour, row.weekly)}`));
 });
 for (const command of ['enable', 'disable']) {
-  notifications.command(`${command} [number]`).description(`${command === 'enable' ? 'Enable' : 'Disable'} alerts for all accounts or one number from acadence see`).action(async (number?: string) => {
-    const enabled = command === 'enable';
-    if (number === undefined) return displayNotifications(await request('/v1/notifications', 'PUT', { enabled }));
-    const rows: AccountView[] = await request('/v1/accounts');
-    const index = Number(number) - 1;
-    const row = rows[index];
-    if (!/^[1-9]\d*$/.test(number) || !row) throw new Error('Invalid account number. Run acadence see to list accounts.');
-    if (row.notificationsEnabled === undefined) throw new Error('Update the Acadence server to manage notifications by account.');
-    await request(`/v1/accounts/${encodeURIComponent(row.id)}/notifications`, 'PUT', { enabled });
-    console.log(`${accountHeading(row, index)} / ${enabled ? 'enabled' : 'disabled'}`);
-  });
+  notifications.command(`${command} [number]`).description(`${command === 'enable' ? 'Enable' : 'Disable'} alerts for all accounts or one number from acadence see`)
+    .addOption(new Option('--window <type>', 'Only change one usage window').choices(['5h', 'weekly']))
+    .action(async (number: string | undefined, options: { window?: '5h' | 'weekly' }) => {
+      const enabled = command === 'enable';
+      const payload = { enabled, window: options.window === '5h' ? 'five_hour' : options.window };
+      const result = options.window ? `${options.window}: ${state(enabled)}` : state(enabled);
+      if (number === undefined) {
+        await request('/v1/notifications', 'PUT', payload);
+        console.log(`Telegram notifications: ${result}`);
+        return;
+      }
+      const rows: AccountView[] = await request('/v1/accounts');
+      const index = Number(number) - 1;
+      const row = rows[index];
+      if (!/^[1-9]\d*$/.test(number) || !row) throw new Error('Invalid account number. Run acadence see to list accounts.');
+      if (row.notificationsEnabled === undefined) throw new Error('Update the Acadence server to manage notifications by account.');
+      await request(`/v1/accounts/${encodeURIComponent(row.id)}/notifications`, 'PUT', payload);
+      console.log(`${accountHeading(row, index)} / ${result}`);
+    });
 }
 const schedule = program.command('schedule').description('Manage shared daily anchors');
 const display = (value: Schedule) => console.log(`${value.timezone}: ${value.anchors.join(', ') || 'no anchors'}`);

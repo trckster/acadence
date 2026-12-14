@@ -76,6 +76,11 @@ test('notification commands persist the shared preference through the authentica
     await cli('disable');
     assert.equal(await cli('enable', '2'), `${second} / enabled\n`);
     assert.equal(await cli('status'), `${first} / disabled\n${second} / enabled\n`);
+    await cli('enable', '--window', 'weekly');
+    assert.equal(await cli('status'), `${first} / 5h: disabled, weekly: enabled, account issues: disabled\n${second} / enabled\n`);
+    await cli('disable', '2', '--window', '5h');
+    assert.match(await cli('status'), /b@example.com \/ 5h: disabled, weekly: enabled, account issues: enabled/);
+    await assert.rejects(cli('disable', '--window', 'daily'), /allowed choices/i);
     for (const invalid of ['0', '3', '1.5', '1x']) await assert.rejects(cli('enable', invalid), /Invalid account number/);
     await cli('enable');
     store.notify('owner', 'a', 'first', 'First', 0);

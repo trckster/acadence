@@ -2,8 +2,9 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Provider, Schedule, WindowKind } from './domain.js';
+import { windowLabels } from './format.js';
 
-export type User = { id: string; telegram_id: string; timezone: string; anchors: string; schedule_version: number; notifications_enabled: number };
+export type User = { id: string; telegram_id: string; timezone: string; anchors: string; schedule_version: number; notifications_enabled: number; five_hour?: number | null; weekly?: number | null };
 export type Account = { id: string; user_id: string; provider: Provider; category: 'personal' | 'work'; credentials: string; status: string; version: number; next_poll: number; next_session: number | null; failures: number; last_error: string | null; last_success: number | null };
 export type WindowRow = { account_id: string; kind: WindowKind; used: number; resets_at: number | null; generation: number; sampled_at: number; present: number };
 export type Job = { id: number; account_id: string; reason: string; dedupe: string; due: number; attempts: number; account_version: number; schedule_version: number; expires: number | null };
@@ -94,8 +95,19 @@ export class Store {
     if (!this.all<{ name: string }>('PRAGMA table_info(accounts)').some(column => column.name === 'notification_override')) {
       this.db.exec('ALTER TABLE accounts ADD COLUMN notification_override INTEGER CHECK(notification_override IN (0,1))');
     }
+    this.transaction(() => {
+      for (const column of ['five_hour', 'weekly']) {
+        for (const table of ['users', 'accounts']) {
+          if (this.all<{ name: string }>(`PRAGMA table_info(${table})`).some(c => c.name === column)) continue;
+          this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER CHECK(${column} IN (0,1))`);
+          if (table === 'accounts') this.db.exec(`UPDATE accounts SET ${column}=notification_override`);
+        }
+      }
+    });
     this.db.exec(`CREATE TEMP VIEW account_notifications AS
-      SELECT a.id, a.user_id, coalesce(a.notification_override,u.notifications_enabled) AS enabled
+      SELECT a.id, a.user_id, coalesce(a.notification_override,u.notifications_enabled) AS enabled,
+        coalesce(a.five_hour,u.five_hour,u.notifications_enabled) AS five_hour,
+        coalesce(a.weekly,u.weekly,u.notifications_enabled) AS weekly
       FROM accounts a JOIN users u ON u.id=a.user_id`);
   }
   run(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).run(...args); }
@@ -107,10 +119,47 @@ export class Store {
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   schedule(user: User): Schedule { return { anchors: JSON.parse(user.anchors), timezone: user.timezone }; }
+  setNotifications(userId: string, accountId: string | null, enabled: boolean, window?: 'five_hour' | 'weekly') {
+    this.transaction(() => {
+      const columns = window ? [window] : ['five_hour', 'weekly'];
+      const value = Number(enabled);
+      if (accountId === null) {
+        const defaults = window ? columns : [...columns, 'notifications_enabled'];
+        this.run(`UPDATE users SET ${defaults.map(c => c + '=?').join(',')} WHERE id=?`, ...defaults.map(() => value), userId);
+      }
+      const overrides = window ? columns : [...columns, 'notification_override'];
+      this.run(`UPDATE accounts SET ${overrides.map(c => c + '=?').join(',')} WHERE user_id=? AND (? IS NULL OR id=?)`,
+        ...overrides.map(() => accountId === null ? null : value), userId, accountId, accountId);
+      if (enabled) return;
+      const pending = this.all<{ id: number; account_id: string; dedupe: string; body: string }>(
+        'SELECT * FROM notifications WHERE sent IS NULL AND user_id=? AND account_id IS NOT NULL AND (? IS NULL OR account_id=?)', userId, accountId, accountId);
+      for (const item of pending) {
+        const body = window ? this.filterAlert(userId, item.account_id, item.dedupe, item.body) : null;
+        if (body === null) this.run('DELETE FROM notifications WHERE id=?', item.id);
+        else if (body !== item.body) this.run('UPDATE notifications SET body=? WHERE id=?', body, item.id);
+      }
+    });
+  }
+  private filterAlert(userId: string, accountId: string, dedupe: string, body: string) {
+    const prefs = this.get<{ enabled: number; five_hour: number; weekly: number }>(
+      'SELECT * FROM account_notifications WHERE id=? AND user_id=?', accountId, userId);
+    if (!prefs) return null;
+    const prefix = `reminder:${accountId}:`;
+    if (dedupe.startsWith(prefix)) {
+      return (dedupe.startsWith(prefix + 'five_hour:') ? prefs.five_hour : prefs.weekly) ? body : null;
+    }
+    if (dedupe.startsWith(`reset:${accountId}:`)) {
+      // Combined resets already queued by older servers have one line per quota.
+      const lines = body.split('\n');
+      const quotas = lines.slice(2).filter(line => line.startsWith(windowLabels.five_hour + ':') ? prefs.five_hour : prefs.weekly);
+      return quotas.length ? [...lines.slice(0, 2), ...quotas].join('\n') : null;
+    }
+    return prefs.enabled ? body : null;
+  }
   notify(userId: string, accountId: string | null, dedupe: string, body: string, now: number) {
-    this.run(`INSERT OR IGNORE INTO notifications(user_id,account_id,dedupe,body,due)
-      SELECT id,?,?,?,? FROM users WHERE id=? AND (? IS NULL OR EXISTS (SELECT 1 FROM account_notifications WHERE id=? AND user_id=users.id AND enabled=1))`,
-      accountId, dedupe, body, now, userId, accountId, accountId);
+    const filtered = accountId === null ? body : this.filterAlert(userId, accountId, dedupe, body);
+    if (filtered !== null) this.run(`INSERT OR IGNORE INTO notifications(user_id,account_id,dedupe,body,due)
+      SELECT id,?,?,?,? FROM users WHERE id=?`, accountId, dedupe, filtered, now, userId);
   }
   close() { this.db.close(); }
 }

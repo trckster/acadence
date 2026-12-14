@@ -68,3 +68,31 @@ test('legacy account migration preserves accounts and dependencies and removes l
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('window preferences trim queued resets, include Fable, and preserve unrelated alerts', () => {
+  const store = new Store(':memory:');
+  try {
+    store.run("INSERT INTO users(id,telegram_id,timezone) VALUES('u','1','UTC')");
+    const add = (id: string) => store.run("INSERT INTO accounts(id,user_id,provider,category,credentials) VALUES(?,'u','claude','personal','x')", id);
+    add('a');
+    const queue = (id: string) => {
+      for (const kind of ['five_hour', 'weekly', 'weekly_fable']) store.notify('u', id, `reminder:${id}:${kind}:1`, kind, 0);
+      store.notify('u', id, `reset:${id}:weekly:1:five_hour:1:weekly_fable:1`, 'account\nrestored\nWeek: 50%\n5h: 60%\nWeek (Fable): 70%', 0);
+      store.notify('u', id, `error:${id}`, 'issue', 0);
+    };
+    const bodies = (id: string) => store.all<{ body: string }>('SELECT body FROM notifications WHERE account_id=? ORDER BY id', id).map(row => row.body);
+    queue('a');
+    store.setNotifications('u', null, false, 'weekly');
+    add('b');
+    queue('b');
+    for (const id of ['a','b']) assert.deepEqual(bodies(id), ['five_hour', 'account\nrestored\n5h: 60%', 'issue']);
+    store.setNotifications('u', 'a', false);
+    store.setNotifications('u', 'a', true, 'weekly');
+    assert.deepEqual(bodies('a'), []);
+    queue('a');
+    assert.deepEqual(bodies('a'), ['weekly', 'weekly_fable', 'account\nrestored\nWeek: 50%\nWeek (Fable): 70%']);
+    store.setNotifications('u', null, false, 'five_hour');
+    assert.deepEqual(bodies('b'), ['issue']);
+    assert.equal(bodies('a').length, 3);
+  } finally { store.close(); }
+});

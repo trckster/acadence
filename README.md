@@ -40,9 +40,11 @@ acadence notifications disable
 acadence notifications enable
 ```
 
+Use `acadence notifications disable --window 5h` to mute five-hour alerts across all accounts, or `acadence notifications enable 2 --window weekly` to enable weekly alerts for account 2. Weekly includes Fable. The flag affects expiry reminders and early quota restorations, leaving account issues and the other window unchanged. Without an account number the selected window also becomes the default for new accounts. Without `--window`, commands change both windows and account issues together. Update the server to 0.11.0 before using the flag.
+
 Use the current account number from `acadence see` or `acadence notifications status`. Both lists use the same order, for example `1 / codex / personal / user@example.com`. Numbers can change when accounts are added or removed. Preferences stay with each account across sessions.
 
-Without a number, `enable` and `disable` apply to every account, clear individual settings and set the default for future connections. To receive alerts for only one account, disable all first and then enable its number. Existing preferences carry over when the server upgrades to 0.10.0. Disabling discards queued automatic alerts and prevents new ones from being queued; enabling resumes alerts without replaying a backlog. Monitoring and schedules keep running, and Telegram sign-in confirmations and replies to bot commands still work.
+Without a number, `enable` and `disable` apply to every account, clear individual settings for the selected alerts and set the default for future connections. To receive alerts for only one account, disable all first and then enable its number. Existing preferences carry over when the server upgrades to 0.10.0. Disabling discards queued automatic alerts and prevents new ones from being queued; enabling resumes alerts without replaying a backlog. Monitoring and schedules keep running, and Telegram sign-in confirmations and replies to bot commands still work.
 
 Update an installed copy to the latest stable release:
 

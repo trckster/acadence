@@ -60,24 +60,24 @@ export async function createApi(store: Store, vault: Vault, engine: Engine, botU
     else store.run('DELETE FROM tokens WHERE hash=?', hash(request.headers.authorization!.slice(7)));
     return { ok: true };
   });
-  app.get('/v1/notifications', async request => ({ enabled: !!authenticate(request.headers.authorization).notifications_enabled }));
+  const preference = z.object({ enabled: z.boolean(), window: z.enum(['five_hour', 'weekly']).optional() }).strict();
+  app.get('/v1/notifications', async request => {
+    const user = authenticate(request.headers.authorization);
+    const enabled = !!user.notifications_enabled;
+    const fiveHour = Boolean(user.five_hour ?? enabled);
+    const weekly = Boolean(user.weekly ?? enabled);
+    return fiveHour === enabled && weekly === enabled ? { enabled } : { enabled, fiveHour, weekly };
+  });
   app.put('/v1/notifications', async request => {
     const user = authenticate(request.headers.authorization);
-    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(request.body);
-    store.transaction(() => {
-      store.run('UPDATE users SET notifications_enabled=? WHERE id=?', Number(enabled), user.id);
-      store.run('UPDATE accounts SET notification_override=NULL WHERE user_id=?', user.id);
-      if (!enabled) store.run('DELETE FROM notifications WHERE user_id=? AND account_id IS NOT NULL AND sent IS NULL', user.id);
-    });
+    const { enabled, window } = preference.parse(request.body);
+    store.setNotifications(user.id, null, enabled, window);
     return { enabled };
   });
   app.put<{ Params: { id: string } }>('/v1/accounts/:id/notifications', async request => {
     const account = owned(authenticate(request.headers.authorization), request.params.id);
-    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(request.body);
-    store.transaction(() => {
-      store.run('UPDATE accounts SET notification_override=? WHERE id=?', Number(enabled), account.id);
-      if (!enabled) store.run('DELETE FROM notifications WHERE account_id=? AND sent IS NULL', account.id);
-    });
+    const { enabled, window } = preference.parse(request.body);
+    store.setNotifications(account.user_id, account.id, enabled, window);
     return { enabled };
   });
   app.get('/v1/schedule', async request => store.schedule(authenticate(request.headers.authorization)));
